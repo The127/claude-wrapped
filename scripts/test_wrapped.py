@@ -453,5 +453,87 @@ class CollectAndBuildTest(TempDirTest):
         self.assertEqual(title, "Claude Wrapped 2026")
 
 
+def desktop_prompt(content, when=NOON, session="d1", cwd="/home/me/repos/beta", uuid=None, **extra):
+    rec = user(content, when, session)
+    rec.update(cwd=cwd, uuid=uuid or f"{session}-{when.timestamp()}-{content!r:.20}", entrypoint="claude-desktop")
+    rec.update(extra)
+    return rec
+
+
+class DesktopPromptsTest(TempDirTest):
+    """The desktop app writes no history.jsonl, so prompts come from the transcripts."""
+
+    def read(self, transcript, history=()):
+        write_jsonl(self.dir / "projects" / "-home-me-repos-beta" / "d1.jsonl", transcript)
+        if history:
+            write_jsonl(self.dir / "history.jsonl", history)
+        return w.read_history(self.dir / "history.jsonl", None, None)
+
+    def test_typed_prompts_are_counted_without_a_history_file(self):
+        data = self.read([desktop_prompt("fix the test"), desktop_prompt("thanks", when=NOON + dt.timedelta(hours=1))])
+
+        self.assertEqual(data["prompts"]["total"], 2)
+        self.assertEqual(data["projects"]["top"][0]["name"], "beta")
+
+    def test_tool_results_and_injected_text_are_not_prompts(self):
+        data = self.read([
+            desktop_prompt("fix the test"),
+            desktop_prompt([{"type": "tool_result", "content": "ok"}]),
+            desktop_prompt("<system-reminder>hi</system-reminder>"),
+            desktop_prompt("[Request interrupted by user]"),
+            desktop_prompt("meta", isMeta=True),
+            desktop_prompt("summary", isCompactSummary=True),
+            desktop_prompt("subagent task", isSidechain=True),
+        ])
+
+        self.assertEqual(data["prompts"]["total"], 1)
+
+    def test_messages_from_other_sessions_are_not_prompts(self):
+        data = self.read([
+            desktop_prompt("fix the test", origin={"kind": "human"}),
+            desktop_prompt("Another Claude session says hi", origin={"kind": "peer"}),
+            desktop_prompt("task done", origin={"kind": "task-notification"}),
+        ])
+
+        self.assertEqual(data["prompts"]["total"], 1)
+
+    def test_slash_command_record_counts_as_the_command(self):
+        data = self.read([desktop_prompt("<command-name>/compact</command-name>\n<command-args></command-args>")])
+
+        self.assertEqual(data["slash"], [{"name": "/compact", "count": 1}])
+
+    def test_text_blocks_with_an_image_are_a_prompt(self):
+        data = self.read([desktop_prompt([{"type": "image"}, {"type": "text", "text": "what is this?"}])])
+
+        self.assertEqual(data["prompts"]["questions"], 1)
+
+    def test_record_copied_into_a_second_file_is_counted_once(self):
+        record = desktop_prompt("fix the test", uuid="u1")
+        write_jsonl(self.dir / "projects" / "-home-me-repos-beta" / "d2.jsonl", [record])
+
+        data = self.read([record])
+
+        self.assertEqual(data["prompts"]["total"], 1)
+
+    def test_session_in_the_history_is_not_counted_twice(self):
+        data = self.read([desktop_prompt("fix the test", session="s1")], history=[prompt("fix the test")])
+
+        self.assertEqual(data["prompts"]["total"], 1)
+
+    def test_session_missing_from_the_history_is_added(self):
+        data = self.read([desktop_prompt("fix the test")], history=[prompt("fix the test")])
+
+        self.assertEqual(data["prompts"]["total"], 2)
+        self.assertEqual(data["prompts"]["sessions"], 2)
+
+    def test_session_is_filed_under_the_folder_it_started_in(self):
+        data = self.read([
+            desktop_prompt("fix the test"),
+            desktop_prompt("go on", when=NOON + dt.timedelta(minutes=5), cwd="/home/me/repos/beta/sub"),
+        ])
+
+        self.assertEqual(data["projects"]["top"], [{"name": "beta", "count": 2, "sessions": 1}])
+
+
 if __name__ == "__main__":
     unittest.main()

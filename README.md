@@ -63,6 +63,8 @@ The script reads two things under `~/.claude`, or under `CLAUDE_CONFIG_DIR` if y
 
 `history.jsonl` has one line for every prompt you typed, with its time, project and session. Claude Code never cleans it up, so the cards about prompts, days, hours, projects and slash commands cover the whole period.
 
+The Claude desktop app writes no `history.jsonl`. For its sessions, the script reads the prompts you typed from the session transcripts instead, so those cards only go back as far as the transcripts do.
+
 `projects/**/*.jsonl` are the session transcripts. The cards about tools, shell commands, files, models and tokens are counted from these.
 
 The script sends nothing anywhere. Note that the page loads its font from Google Fonts when you open it. Without a connection it uses a system font.

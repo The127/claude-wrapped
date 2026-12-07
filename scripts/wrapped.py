@@ -4,6 +4,8 @@
 Reads two things under the Claude Code config folder (~/.claude by default):
 
 - history.jsonl: one line per prompt the user typed. Covers the whole period.
+  The Claude desktop app writes none, so for its sessions the prompts come from
+  the transcripts below and cover only as much as they do.
 - projects/**/*.jsonl: session transcripts. Claude Code deletes these after
   cleanupPeriodDays (30 by default), so they usually cover only recent weeks.
 
@@ -65,17 +67,94 @@ def in_range(when, start, end):
 
 
 def history_records(path):
-    """The records of the prompt history that carry a time, with that time."""
-    if not path.is_file():
-        return
-    with path.open(encoding="utf-8", errors="replace") as f:
-        for line in f:
-            try:
-                rec = json.loads(line)
-                when = dt.datetime.fromtimestamp(rec["timestamp"] / 1000)
-            except (ValueError, KeyError, TypeError, OSError):
-                continue
+    """The records of the prompt history that carry a time, with that time.
+
+    The Claude desktop app writes no history.jsonl, so the prompts of sessions that
+    history.jsonl doesn't know are read from the transcripts next to it instead.
+    """
+    known = set()
+    if path.is_file():
+        with path.open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    rec = json.loads(line)
+                    when = dt.datetime.fromtimestamp(rec["timestamp"] / 1000)
+                except (ValueError, KeyError, TypeError, OSError):
+                    continue
+                known.add(rec.get("sessionId"))
+                yield rec, when
+    for rec, when in transcript_prompts(path.parent / "projects"):
+        if rec["sessionId"] not in known:
             yield rec, when
+
+
+# Text that Claude Code puts into a user record itself, not text the person typed.
+INJECTED = ("<system-reminder", "<local-command", "<task-notification", "<command-message", "<bash-")
+COMMAND_TAG = re.compile(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>(?:.*?<command-args>(.*?)</command-args>)?", re.S)
+_transcript_prompts = {}
+
+
+def typed_text(rec):
+    """The text a person typed in a transcript's user record, or None if no person typed it."""
+    if rec.get("type") != "user" or rec.get("isSidechain") or rec.get("isMeta"):
+        return None
+    if rec.get("isCompactSummary") or rec.get("isVisibleInTranscriptOnly"):
+        return None
+    origin = rec.get("origin")
+    if isinstance(origin, dict) and origin.get("kind") != "human":
+        return None
+    content = (rec.get("message") or {}).get("content")
+    if isinstance(content, list):
+        if any(not isinstance(b, dict) or b.get("type") not in ("text", "image") for b in content):
+            return None
+        content = "\n".join(b.get("text") or "" for b in content if b.get("type") == "text")
+    if not isinstance(content, str):
+        return None
+    text = content.strip()
+    command = COMMAND_TAG.search(text)
+    if command:
+        name = command.group(1)
+        name = name if name.startswith("/") else "/" + name
+        return f"{name} {(command.group(2) or '').strip()}".strip()
+    if text.startswith(INJECTED) or text.startswith(INTERRUPTED):
+        return None
+    return text
+
+
+def transcript_prompts(root):
+    """The prompts a person typed, read from the transcripts, as prompt history records.
+
+    Each session is filed under the folder it started in, as history.jsonl does it.
+    """
+    files = sorted(transcript_files(root))
+    key = (root, tuple((f, *_stat(f)) for f in files))
+    if key not in _transcript_prompts:
+        _transcript_prompts.clear()
+        found = {}
+        folders = {}
+        for path in files:
+            for rec in transcript_records(path):
+                text = typed_text(rec)
+                when = parse_time(rec.get("timestamp"))
+                session = rec.get("sessionId")
+                if text is None or when is None or not session or rec.get("uuid") in found:
+                    continue
+                folders.setdefault(session, rec.get("cwd") or "")
+                found[rec.get("uuid") or len(found)] = (session, text, when)
+        prompts = [
+            ({"display": text, "project": folders[session], "sessionId": session}, when)
+            for session, text, when in found.values()
+        ]
+        _transcript_prompts[key] = sorted(prompts, key=lambda p: p[1])
+    return _transcript_prompts[key]
+
+
+def _stat(path):
+    try:
+        info = path.stat()
+    except OSError:
+        return (0, 0)
+    return (info.st_mtime_ns, info.st_size)
 
 
 def automated_projects(path):
@@ -591,9 +670,9 @@ def main():
     skip, excluded = projects_to_skip(config_dir() / "history.jsonl", args.exclude, args.keep_automation)
     data = collect(year, skip)
     if data is None:
-        where = config_dir() / "history.jsonl"
+        where = config_dir()
         scope = f"in {year}" if year else "at all"
-        sys.exit(f"No prompts found {scope} in {where}.")
+        sys.exit(f"No prompts found {scope} in {where / 'history.jsonl'} or {where / 'projects'}.")
     if args.json:
         json.dump(data, sys.stdout, indent=2, ensure_ascii=False)
         return

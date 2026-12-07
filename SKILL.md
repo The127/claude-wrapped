@@ -77,7 +77,7 @@ page so they can open it in a browser.
 | Output | Cause | What to do |
 | --- | --- | --- |
 | `No prompts found in YEAR in ...` | No prompts were typed in that year on this machine | Tell the user, and offer to run it with `all` |
-| `No prompts found at all in ...` | `history.jsonl` is missing or empty | Tell the user. If they keep Claude Code's files elsewhere, `CLAUDE_CONFIG_DIR` must point there |
+| `No prompts found at all in ...` | `history.jsonl` is missing or empty, and no transcript has a typed prompt | Tell the user. If they keep Claude Code's files elsewhere, `CLAUDE_CONFIG_DIR` must point there |
 | Any other error | A bug, or Claude Code changed its file format | Show the user the error |
 
 Don't build a page by hand when the script fails.
@@ -110,6 +110,10 @@ if that is set.
 `history.jsonl` has one line per prompt the user typed, with its time,
 project and session. It is never cleaned up, so the cards about prompts,
 days, hours, projects and slash commands cover the whole period.
+
+The Claude desktop app writes no `history.jsonl`. For sessions it doesn't
+list, the script reads the typed prompts from the transcripts, so for
+desktop users those cards only cover as much as the transcripts do.
 
 `projects/**/*.jsonl` are the session transcripts. The cards about tools,
 shell commands, files, models and tokens are counted from these.
